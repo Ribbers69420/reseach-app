@@ -1,7 +1,7 @@
 import { Menu, Plus, X } from 'lucide-react';
 import { useState } from 'react';
 
-export type ActiveTab = 'catalog' | 'evidence' | 'models' | 'plan';
+export type ActiveTab = 'catalog' | 'network' | 'evidence' | 'models' | 'plan';
 
 interface TopNavProps {
   activeTab: ActiveTab;
@@ -11,6 +11,7 @@ interface TopNavProps {
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'catalog', label: 'Catalog' },
+  { id: 'network', label: 'Citation Network' },
   { id: 'evidence', label: 'Evidence Matrix' },
   { id: 'models', label: 'Model Registry' },
   { id: 'plan', label: 'Research Plan' },
@@ -25,7 +26,7 @@ export function TopNav({ activeTab, onSelectTab, onOpenGenerator }: TopNavProps)
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-[#F9F8F6]/95 backdrop-blur-sm border-b border-stone-200">
+    <header className="sticky top-0 z-30 bg-[#F9F8F6]/95 backdrop-blur-sm border-b border-stone-200 print:hidden">
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-8">
         {/* Zone 1: Single-line archival display wordmark */}
         <button

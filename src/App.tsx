@@ -1,9 +1,11 @@
 import { Download, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CatalogBrowser } from './components/CatalogBrowser';
+import { CitationNetworkView } from './components/CitationNetworkView';
 import { EvidenceMatrixView } from './components/EvidenceMatrixView';
 import { ModelRegistryView } from './components/ModelRegistryView';
 import { OfflineBanner } from './components/OfflineBanner';
+import { PrintableReportView } from './components/PrintableReportView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportReader } from './components/ReportReader';
 import { ResearchGeneratorModal } from './components/ResearchGeneratorModal';
@@ -34,6 +36,8 @@ function loadSavedReports(): ResearchReport[] {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('catalog');
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [printPreviewReportId, setPrintPreviewReportId] = useState<string | null>(null);
+  const [networkFocusReportId, setNetworkFocusReportId] = useState<string | null>(null);
   const [generatedReports, setGeneratedReports] = useState<ResearchReport[]>(() =>
     loadSavedReports()
   );
@@ -64,15 +68,38 @@ export default function App() {
     [allReports, selectedReportId]
   );
 
+  const printPreviewReport = useMemo(
+    () => allReports.find((r) => r.id === printPreviewReportId) ?? null,
+    [allReports, printPreviewReportId]
+  );
+
   const handleSelectTab = (tab: ActiveTab) => {
     setActiveTab(tab);
     setSelectedReportId(null);
+    setPrintPreviewReportId(null);
+    if (tab !== 'network') {
+      setNetworkFocusReportId(null);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleOpenReport = (reportId: string) => {
     setActiveTab('catalog');
+    setPrintPreviewReportId(null);
     setSelectedReportId(reportId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenPrintView = (reportId: string) => {
+    setPrintPreviewReportId(reportId);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const handleOpenInNetwork = (reportId: string) => {
+    setSelectedReportId(null);
+    setPrintPreviewReportId(null);
+    setNetworkFocusReportId(reportId);
+    setActiveTab('network');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -81,6 +108,7 @@ export default function App() {
     setGeneratorOpen(false);
     setGeneratorInitialPrompt(undefined);
     setActiveTab('catalog');
+    setPrintPreviewReportId(null);
     setSelectedReportId(report.id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -89,6 +117,9 @@ export default function App() {
     setGeneratedReports((prev) => prev.filter((r) => r.id !== reportId));
     if (selectedReportId === reportId) {
       setSelectedReportId(null);
+    }
+    if (printPreviewReportId === reportId) {
+      setPrintPreviewReportId(null);
     }
   };
 
@@ -155,6 +186,18 @@ export default function App() {
     }
   };
 
+  if (printPreviewReport) {
+    return (
+      <PrintableReportView
+        report={printPreviewReport}
+        onBack={() => {
+          setPrintPreviewReportId(null);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F9F8F6] text-[#141413]">
       <OfflineBanner />
@@ -174,13 +217,23 @@ export default function App() {
               setSelectedReportId(null);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onOpenPrintView={() => handleOpenPrintView(selectedReport.id)}
+            onOpenInNetwork={handleOpenInNetwork}
           />
         ) : activeTab === 'catalog' ? (
           <CatalogBrowser
             reports={allReports}
             onSelectReport={handleOpenReport}
+            onPrintReport={handleOpenPrintView}
             onDeleteGeneratedReport={handleDeleteGeneratedReport}
             onOpenGenerator={() => handleOpenGeneratorWithPrompt(undefined)}
+          />
+        ) : activeTab === 'network' ? (
+          <CitationNetworkView
+            reports={allReports}
+            initialFocusedReportId={networkFocusReportId}
+            onOpenReport={handleOpenReport}
+            onPrintReport={handleOpenPrintView}
           />
         ) : activeTab === 'evidence' ? (
           <EvidenceMatrixView onOpenReport={handleOpenReport} />
@@ -194,7 +247,7 @@ export default function App() {
         )}
       </div>
 
-      <footer className="mt-16 border-t border-stone-200 bg-[#F5F3EF]">
+      <footer className="mt-16 border-t border-stone-200 bg-[#F5F3EF] print:hidden">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-4">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs text-stone-500">
             <div className="space-y-1">
@@ -241,13 +294,20 @@ export default function App() {
 
           <div className="pt-3 border-t border-stone-200/80 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500">
             <span>Offline-ready archival PWA · Self-hostable on Node.js 22+</span>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
                 onClick={() => handleSelectTab('catalog')}
                 className="hover:text-[#141413] transition-colors"
               >
                 Catalog
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('network')}
+                className="hover:text-[#141413] transition-colors"
+              >
+                Citation Network
               </button>
               <button
                 type="button"

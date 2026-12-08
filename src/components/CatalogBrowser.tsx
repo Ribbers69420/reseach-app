@@ -1,4 +1,4 @@
-import { ArrowRight, Search, Trash2, X } from 'lucide-react';
+import { ArrowRight, Printer, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { CatalogArea, ResearchReport } from '../types/catalog';
 import { filterReports } from '../utils/catalogEngine';
@@ -6,6 +6,7 @@ import { filterReports } from '../utils/catalogEngine';
 interface CatalogBrowserProps {
   reports: ResearchReport[];
   onSelectReport: (reportId: string) => void;
+  onPrintReport: (reportId: string) => void;
   onDeleteGeneratedReport: (reportId: string) => void;
   onOpenGenerator: () => void;
 }
@@ -23,6 +24,7 @@ const AREA_FILTERS: Array<CatalogArea | 'All'> = [
 export function CatalogBrowser({
   reports,
   onSelectReport,
+  onPrintReport,
   onDeleteGeneratedReport,
   onOpenGenerator,
 }: CatalogBrowserProps) {
@@ -200,7 +202,7 @@ export function CatalogBrowser({
                   <span>{leadReport.sections.length} structured sections</span>
                 </div>
 
-                <div className="mt-5">
+                <div className="mt-5 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => onSelectReport(leadReport.id)}
@@ -208,6 +210,15 @@ export function CatalogBrowser({
                   >
                     <span>Read Full Cited Dossier</span>
                     <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPrintReport(leadReport.id)}
+                    aria-label={`Open printable PDF view for ${leadReport.id}`}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-stone-700 bg-white border border-stone-200 hover:border-stone-300 rounded-md transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A]"
+                  >
+                    <Printer className="w-4 h-4" aria-hidden="true" />
+                    <span>Print / PDF</span>
                   </button>
                 </div>
               </div>
@@ -338,6 +349,14 @@ export function CatalogBrowser({
                           <Trash2 className="w-4 h-4" />
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => onPrintReport(report.id)}
+                        aria-label={`Print or export PDF for ${report.id}: ${report.title}`}
+                        className="p-1.5 text-stone-500 hover:text-[#1E3A8A] transition-colors rounded focus-visible:outline-2 focus-visible:outline-[#1E3A8A]"
+                      >
+                        <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onSelectReport(report.id)}

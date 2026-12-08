@@ -93,3 +93,57 @@
     scroll-behavior: auto;
   }
 }
+
+.printable-prose p {
+  margin-bottom: 0.85rem;
+  line-height: 1.65;
+  color: #1C1917;
+}
+
+.printable-prose table {
+  margin: 1rem 0;
+  font-size: 0.82rem;
+  break-inside: avoid;
+}
+
+.print-keep-together {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-keep-after {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+@page {
+  size: auto;
+  margin: 15mm 16mm;
+}
+
+@media print {
+  html,
+  body {
+    background-color: #FFFFFF !important;
+    color: #141413 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  tr,
+  table,
+  blockquote,
+  .print-keep-together {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h1,
+  h2,
+  h3,
+  .print-keep-after {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
+

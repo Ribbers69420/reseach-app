@@ -7,6 +7,8 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Network,
+  Printer,
   Sparkles,
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -19,6 +21,8 @@ import { buildReportMarkdownExport } from '../utils/catalogEngine';
 interface ReportReaderProps {
   report: ResearchReport;
   onBack: () => void;
+  onOpenPrintView: () => void;
+  onOpenInNetwork: (reportId: string) => void;
 }
 
 /**
@@ -95,7 +99,12 @@ function CitedMarkdown({
   );
 }
 
-export function ReportReader({ report, onBack }: ReportReaderProps) {
+export function ReportReader({
+  report,
+  onBack,
+  onOpenPrintView,
+  onOpenInNetwork,
+}: ReportReaderProps) {
   const reportCitations = useMemo(() => {
     const map = new Map<number, CitationRecord>();
     for (const id of report.citationIds) {
@@ -177,7 +186,15 @@ export function ReportReader({ report, onBack }: ReportReaderProps) {
           <span>Back to Catalog</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenInNetwork(report.id)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-stone-700 bg-white border border-stone-200 hover:border-stone-300 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Network className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Citation Graph</span>
+          </button>
           <button
             type="button"
             onClick={handleCopyMarkdown}
@@ -202,6 +219,14 @@ export function ReportReader({ report, onBack }: ReportReaderProps) {
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Export JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPrintView}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1E3A8A] hover:bg-[#172D6B] rounded-md transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A]"
+          >
+            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Print / PDF View</span>
           </button>
         </div>
       </div>
