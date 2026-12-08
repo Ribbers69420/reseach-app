@@ -1,0 +1,6 @@
+{
+  "name": "Uncharted Fields Research Catalog",
+  "description": "In-depth, cited research report catalog and autonomous deep research generator built on the Uncharted Fields Rev 1.1 evidence archive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
