@@ -379,3 +379,237 @@ export function buildReportMarkdownExport(
 
   return lines.join('\n');
 }
+
+/**
+ * Computes the next unused numeric UF-R index so deleting earlier custom
+ * reports never causes duplicate UF-R IDs.
+ */
+export function computeNextReportIndex(reports: Array<{ id: string }>): number {
+  let maxNum = 0;
+  for (const r of reports) {
+    const match = typeof r?.id === 'string' ? r.id.match(/^UF-R(\d+)$/i) : null;
+    if (match) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  return Math.max(maxNum + 1, reports.length + 1);
+}
+
+/**
+ * Validates and sanitizes untrusted/corrupted report arrays loaded from
+ * localStorage or JSON backup imports so invalid objects never crash the UI.
+ */
+export function sanitizeStoredReports(raw: unknown): ResearchReport[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: ResearchReport[] = [];
+  const seenIds = new Set<string>();
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !obj.id.trim()) continue;
+    if (typeof obj.title !== 'string' || !obj.title.trim()) continue;
+    if (seenIds.has(obj.id)) continue;
+
+    const rawSections = Array.isArray(obj.sections) ? obj.sections : [];
+    const sections: ReportSection[] = rawSections
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => ({
+        id: typeof s.id === 'string' && s.id.trim() ? s.id : `section-${idx + 1}`,
+        heading: typeof s.heading === 'string' && s.heading.trim() ? s.heading : `Section ${idx + 1}`,
+        bodyMarkdown: typeof s.bodyMarkdown === 'string' ? s.bodyMarkdown : '',
+        citationIds: Array.isArray(s.citationIds)
+          ? s.citationIds.filter((c): c is number => typeof c === 'number' && Number.isFinite(c))
+          : [],
+        callout:
+          s.callout &&
+          typeof s.callout === 'object' &&
+          typeof (s.callout as Record<string, unknown>).title === 'string' &&
+          typeof (s.callout as Record<string, unknown>).body === 'string'
+            ? {
+                title: (s.callout as Record<string, string>).title,
+                body: (s.callout as Record<string, string>).body,
+                kind:
+                  (s.callout as Record<string, string>).kind === 'conflict' ||
+                  (s.callout as Record<string, string>).kind === 'caveat'
+                    ? ((s.callout as Record<string, string>).kind as 'conflict' | 'caveat')
+                    : 'recommendation',
+              }
+            : undefined,
+      }));
+
+    if (sections.length === 0) continue;
+
+    const rawCustomCitations = Array.isArray(obj.customCitations) ? obj.customCitations : [];
+    const customCitations: CitationRecord[] = rawCustomCitations
+      .filter(
+        (c): c is Record<string, unknown> =>
+          Boolean(c && typeof c === 'object' && typeof (c as Record<string, unknown>).id === 'number')
+      )
+      .map((c) => ({
+        id: c.id as number,
+        title: typeof c.title === 'string' ? c.title : `Source ${c.id}`,
+        url: typeof c.url === 'string' ? c.url : '#',
+        orgOrAuthors: typeof c.orgOrAuthors === 'string' ? c.orgOrAuthors : undefined,
+        date: typeof c.date === 'string' ? c.date : undefined,
+        identifier: typeof c.identifier === 'string' ? c.identifier : undefined,
+        type:
+          c.type === 'Primary' ||
+          c.type === 'Primary (paper)' ||
+          c.type === 'Primary (social)' ||
+          c.type === 'Secondary'
+            ? c.type
+            : 'Primary',
+        opened:
+          c.opened === 'Opened' ||
+          c.opened === 'Snippet' ||
+          c.opened === 'Not opened' ||
+          c.opened === 'Gated' ||
+          c.opened === 'Paywalled'
+            ? c.opened
+            : 'Opened',
+        label:
+          c.label === 'Observed' ||
+          c.label === 'Source-checked' ||
+          c.label === 'Derived' ||
+          c.label === 'Unverified' ||
+          c.label === 'Speculative'
+            ? c.label
+            : 'Derived',
+        note: typeof c.note === 'string' ? c.note : undefined,
+      }));
+
+    seenIds.add(obj.id);
+    valid.push({
+      id: obj.id.trim(),
+      title: obj.title.trim(),
+      subtitle: typeof obj.subtitle === 'string' ? obj.subtitle : '',
+      area:
+        obj.area === 'Safety & Capability' ||
+        obj.area === 'Interpretability & Introspection' ||
+        obj.area === 'Attractors & Honesty' ||
+        obj.area === 'Open-Weight Models & Tokenizers' ||
+        obj.area === 'Consciousness & Formal Tools' ||
+        obj.area === 'Custom Deep Research'
+          ? obj.area
+          : 'Custom Deep Research',
+      trackLabel: typeof obj.trackLabel === 'string' ? obj.trackLabel : 'Custom Report',
+      anchors: Array.isArray(obj.anchors)
+        ? obj.anchors.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+        : ['UFEC:Custom'],
+      publishedDate: typeof obj.publishedDate === 'string' ? obj.publishedDate : 'Saved locally',
+      verificationLabel:
+        obj.verificationLabel === 'Observed' ||
+        obj.verificationLabel === 'Source-checked' ||
+        obj.verificationLabel === 'Derived' ||
+        obj.verificationLabel === 'Unverified' ||
+        obj.verificationLabel === 'Speculative'
+          ? obj.verificationLabel
+          : 'Derived',
+      tier: obj.tier === 'candidate' || obj.tier === 'read' || obj.tier === 'verified' ? obj.tier : 'read',
+      readMinutes:
+        typeof obj.readMinutes === 'number' && Number.isFinite(obj.readMinutes) && obj.readMinutes > 0
+          ? Math.round(obj.readMinutes)
+          : 4,
+      executiveSummary:
+        typeof obj.executiveSummary === 'string' ? obj.executiveSummary : sections[0].bodyMarkdown.slice(0, 240),
+      keyMetrics: Array.isArray(obj.keyMetrics)
+        ? obj.keyMetrics
+            .filter(
+              (m): m is { label: string; value: string; context: string } =>
+                Boolean(
+                  m &&
+                    typeof m === 'object' &&
+                    typeof (m as Record<string, unknown>).label === 'string' &&
+                    typeof (m as Record<string, unknown>).value === 'string'
+                )
+            )
+            .map((m) => ({
+              label: m.label,
+              value: m.value,
+              context: typeof m.context === 'string' ? m.context : '',
+            }))
+        : [],
+      sections,
+      citationIds: Array.isArray(obj.citationIds)
+        ? obj.citationIds.filter((c): c is number => typeof c === 'number' && Number.isFinite(c))
+        : [],
+      customCitations: customCitations.length > 0 ? customCitations : undefined,
+      caveats: Array.isArray(obj.caveats)
+        ? obj.caveats.filter((c): c is string => typeof c === 'string')
+        : [],
+      isGenerated: true,
+      generationMode:
+        obj.generationMode === 'deep-research' ||
+        obj.generationMode === 'grounded-synthesis' ||
+        obj.generationMode === 'offline-archive'
+          ? obj.generationMode
+          : 'offline-archive',
+      interactionId: typeof obj.interactionId === 'string' ? obj.interactionId : undefined,
+      proofOfWorkSteps: Array.isArray(obj.proofOfWorkSteps)
+        ? (obj.proofOfWorkSteps as ResearchTraceStep[])
+        : undefined,
+    });
+  }
+
+  return valid;
+}
+
+export function buildCatalogBackupPayload(customReports: ResearchReport[]): string {
+  return JSON.stringify(
+    {
+      schema: 'uncharted-fields-catalog-backup-v1',
+      exportedAt: new Date().toISOString(),
+      customReportsCount: customReports.length,
+      customReports,
+    },
+    null,
+    2
+  );
+}
+
+export function parseCatalogBackupPayload(jsonText: string): {
+  reports: ResearchReport[];
+  skipped: number;
+  error?: string;
+} {
+  try {
+    const parsed = JSON.parse(jsonText) as unknown;
+    let candidateArray: unknown = null;
+    if (Array.isArray(parsed)) {
+      candidateArray = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      if (Array.isArray(record.customReports)) {
+        candidateArray = record.customReports;
+      } else if (typeof record.id === 'string' && typeof record.title === 'string') {
+        // Also accept importing a single exported dossier JSON directly!
+        candidateArray = [record];
+      }
+    }
+
+    if (!Array.isArray(candidateArray)) {
+      return {
+        reports: [],
+        skipped: 0,
+        error: 'Backup file must contain an Uncharted Fields catalog backup or single dossier JSON.',
+      };
+    }
+
+    const sanitized = sanitizeStoredReports(candidateArray);
+    return {
+      reports: sanitized,
+      skipped: Math.max(0, candidateArray.length - sanitized.length),
+    };
+  } catch {
+    return {
+      reports: [],
+      skipped: 0,
+      error: 'Could not parse JSON file. Ensure it is a valid exported catalog backup.',
+    };
+  }
+}
+

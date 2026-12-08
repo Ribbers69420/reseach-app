@@ -2,16 +2,19 @@ import {
   AlertCircle,
   CheckCircle2,
   Compass,
+  Database,
   Globe,
   Loader2,
   Search,
   Sparkles,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ACTIVE_CONFLICTS, RESEARCH_PRESETS } from '../data/evidenceTables';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type {
   CatalogArea,
   ResearchReport,
@@ -21,6 +24,7 @@ import {
   extractCitationsFromMarkdown,
   parseMarkdownIntoSections,
 } from '../utils/catalogEngine';
+import { synthesizeOfflineArchiveReport } from '../utils/offlineSynthesis';
 
 interface ResearchGeneratorModalProps {
   isOpen: boolean;
@@ -30,7 +34,7 @@ interface ResearchGeneratorModalProps {
   onReportCreated: (report: ResearchReport) => void;
 }
 
-type ResearchMode = 'deep-research' | 'grounded-synthesis';
+type ResearchMode = 'deep-research' | 'grounded-synthesis' | 'offline-archive';
 type RunPhase = 'idle' | 'running' | 'plan-review' | 'error';
 
 const AREA_OPTIONS: CatalogArea[] = [
@@ -77,6 +81,28 @@ function buildContextSummary(area: CatalogArea, anchors: string[]): string {
   return lines.join('\n');
 }
 
+async function safeParseJson(response: Response): Promise<Record<string, unknown>> {
+  const contentType = response.headers.get('content-type') || '';
+  const text = await response.text();
+  if (!text) return {};
+  if (contentType.includes('application/json')) {
+    try {
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return { error: 'Received malformed JSON response from server.' };
+    }
+  }
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return {
+      error: response.ok
+        ? 'Unexpected non-JSON response from server.'
+        : `Server returned HTTP ${response.status}. If offline or self-hosting without an API key, switch to Offline Archive Synthesis.`,
+    };
+  }
+}
+
 export function ResearchGeneratorModal({
   isOpen,
   initialPrompt,
@@ -84,7 +110,11 @@ export function ResearchGeneratorModal({
   onClose,
   onReportCreated,
 }: ResearchGeneratorModalProps) {
-  const [mode, setMode] = useState<ResearchMode>('deep-research');
+  const isOnline = useOnlineStatus();
+
+  const [mode, setMode] = useState<ResearchMode>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline-archive' : 'deep-research'
+  );
   const [titleOverride, setTitleOverride] = useState('');
   const [prompt, setPrompt] = useState('');
   const [area, setArea] = useState<CatalogArea>('Safety & Capability');
@@ -105,6 +135,8 @@ export function ResearchGeneratorModal({
 
   const pollTimerRef = useRef<number | null>(null);
   const clockTimerRef = useRef<number | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pollErrorStreakRef = useRef(0);
 
   useEffect(() => {
     if (isOpen && initialPrompt) {
@@ -113,16 +145,36 @@ export function ResearchGeneratorModal({
     }
   }, [isOpen, initialPrompt]);
 
+  // Automatically shift to Offline Archive Synthesis if browser goes offline while idle
+  useEffect(() => {
+    if (!isOnline && phase === 'idle' && mode !== 'offline-archive') {
+      setMode('offline-archive');
+    }
+  }, [isOnline, phase, mode]);
+
+  // Support Escape key closing when modal is open and not mid-request
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && phase !== 'running') {
+        handleClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   useEffect(() => {
     return () => {
       if (pollTimerRef.current) window.clearTimeout(pollTimerRef.current);
       if (clockTimerRef.current) window.clearInterval(clockTimerRef.current);
+      if (abortControllerRef.current) abortControllerRef.current.abort();
     };
   }, []);
 
   if (!isOpen) return null;
 
-  const stopTimers = () => {
+  const stopActiveWork = () => {
     if (pollTimerRef.current) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -131,6 +183,11 @@ export function ResearchGeneratorModal({
       window.clearInterval(clockTimerRef.current);
       clockTimerRef.current = null;
     }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    pollErrorStreakRef.current = 0;
   };
 
   const startClock = () => {
@@ -145,9 +202,9 @@ export function ResearchGeneratorModal({
     fullText: string,
     steps: ResearchTraceStep[],
     interactionId: string,
-    generationMode: ResearchMode
+    generationMode: 'deep-research' | 'grounded-synthesis'
   ) => {
-    stopTimers();
+    stopActiveWork();
     const citations = extractCitationsFromMarkdown(fullText, 100 + nextReportIndex * 25);
     const { executiveSummary, sections } = parseMarkdownIntoSections(fullText, citations);
     const cleanTitle =
@@ -230,34 +287,45 @@ export function ResearchGeneratorModal({
   };
 
   const pollInteraction = async (interactionId: string, expectingPlan: boolean) => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      const response = await fetch(`/api/research/status/${encodeURIComponent(interactionId)}`);
-      const data = await response.json();
+      const response = await fetch(`/api/research/status/${encodeURIComponent(interactionId)}`, {
+        signal: controller.signal,
+      });
+      const data = await safeParseJson(response);
 
       if (!response.ok) {
-        stopTimers();
+        stopActiveWork();
         setPhase('error');
         setApiError({
-          message: data.error || 'Failed to poll Deep Research status.',
-          hint: data.hint,
+          message:
+            typeof data.error === 'string'
+              ? data.error
+              : 'Failed to poll Deep Research status.',
+          hint: typeof data.hint === 'string' ? data.hint : undefined,
         });
         return;
       }
 
+      pollErrorStreakRef.current = 0;
+
       if (Array.isArray(data.traceSteps)) {
-        setTraceSteps(data.traceSteps);
+        setTraceSteps(data.traceSteps as ResearchTraceStep[]);
       }
 
       if (data.status === 'completed') {
+        const text = typeof data.fullText === 'string' ? data.fullText : '';
         if (expectingPlan) {
-          stopTimers();
-          setPlanMarkdown(data.fullText || 'Research plan prepared.');
+          stopActiveWork();
+          setPlanMarkdown(text || 'Research plan prepared.');
           setPhase('plan-review');
           return;
         }
         finalizeReport(
-          data.fullText || 'Research completed without text output.',
-          data.traceSteps || [],
+          text || 'Research completed without text output.',
+          Array.isArray(data.traceSteps) ? (data.traceSteps as ResearchTraceStep[]) : [],
           interactionId,
           'deep-research'
         );
@@ -265,13 +333,13 @@ export function ResearchGeneratorModal({
       }
 
       if (data.status === 'failed' || data.status === 'cancelled') {
-        stopTimers();
+        stopActiveWork();
         setPhase('error');
         setApiError({
           message:
             typeof data.error === 'string'
               ? data.error
-              : `Deep Research interaction ended with status: ${data.status}.`,
+              : `Deep Research interaction ended with status: ${String(data.status)}.`,
         });
         return;
       }
@@ -280,10 +348,20 @@ export function ResearchGeneratorModal({
         void pollInteraction(interactionId, expectingPlan);
       }, 4000);
     } catch (err) {
-      stopTimers();
+      if (controller.signal.aborted) return;
+      // Retry up to 3 transient network glitches before failing
+      pollErrorStreakRef.current += 1;
+      if (pollErrorStreakRef.current <= 3 && navigator.onLine) {
+        pollTimerRef.current = window.setTimeout(() => {
+          void pollInteraction(interactionId, expectingPlan);
+        }, 4000 * pollErrorStreakRef.current);
+        return;
+      }
+      stopActiveWork();
       setPhase('error');
       setApiError({
         message: err instanceof Error ? err.message : 'Network error while polling research job.',
+        hint: 'Check connectivity or switch to Offline Archive Synthesis to compile a local report immediately.',
       });
     }
   };
@@ -300,11 +378,40 @@ export function ResearchGeneratorModal({
       return;
     }
 
+    // Mode 3: 100% Offline Local Archive Synthesis (zero network, zero API key required)
+    if (mode === 'offline-archive') {
+      const reportId = `UF-R${String(nextReportIndex).padStart(2, '0')}`;
+      const offlineReport = synthesizeOfflineArchiveReport({
+        prompt: prompt.trim(),
+        titleOverride,
+        area,
+        anchors: selectedAnchors,
+        reportId,
+      });
+      setTitleOverride('');
+      setPrompt('');
+      setPhase('idle');
+      onReportCreated(offlineReport);
+      return;
+    }
+
+    if (!isOnline) {
+      setPhase('error');
+      setApiError({
+        message: 'You are currently offline. Live web research requires an active connection.',
+        hint: 'Switch to Offline Archive Synthesis to compile a cited dossier directly from the cached Uncharted Fields dataset.',
+      });
+      return;
+    }
+
+    stopActiveWork();
     setTraceSteps([]);
     setPlanMarkdown('');
     setPhase('running');
     startClock();
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     const contextSummary = buildContextSummary(area, selectedAnchors);
 
     try {
@@ -312,6 +419,7 @@ export function ResearchGeneratorModal({
         const res = await fetch('/api/research/deep', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             prompt: prompt.trim(),
             area,
@@ -320,23 +428,28 @@ export function ResearchGeneratorModal({
             contextSummary,
           }),
         });
-        const data = await res.json();
+        const data = await safeParseJson(res);
         if (!res.ok) {
-          stopTimers();
+          stopActiveWork();
           setPhase('error');
           setApiError({
-            message: data.error || 'Could not start Deep Research agent.',
-            hint: data.hint,
+            message:
+              typeof data.error === 'string'
+                ? data.error
+                : 'Could not start Deep Research agent.',
+            hint: typeof data.hint === 'string' ? data.hint : undefined,
           });
           return;
         }
-        setActiveInteractionId(data.interactionId);
+        const interactionId = String(data.interactionId ?? '');
+        setActiveInteractionId(interactionId);
         setIsPlanningTurn(Boolean(data.collaborativePlanning));
-        void pollInteraction(data.interactionId, Boolean(data.collaborativePlanning));
+        void pollInteraction(interactionId, Boolean(data.collaborativePlanning));
       } else {
         const res = await fetch('/api/research/synthesize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             prompt: prompt.trim(),
             area,
@@ -344,28 +457,31 @@ export function ResearchGeneratorModal({
             contextSummary,
           }),
         });
-        const data = await res.json();
+        const data = await safeParseJson(res);
         if (!res.ok) {
-          stopTimers();
+          stopActiveWork();
           setPhase('error');
           setApiError({
-            message: data.error || 'Grounded synthesis failed.',
-            hint: data.hint,
+            message:
+              typeof data.error === 'string' ? data.error : 'Grounded synthesis failed.',
+            hint: typeof data.hint === 'string' ? data.hint : undefined,
           });
           return;
         }
         finalizeReport(
-          data.fullText || '',
-          data.traceSteps || [],
-          data.interactionId || 'grounded-run',
+          typeof data.fullText === 'string' ? data.fullText : '',
+          Array.isArray(data.traceSteps) ? (data.traceSteps as ResearchTraceStep[]) : [],
+          typeof data.interactionId === 'string' ? data.interactionId : 'grounded-run',
           'grounded-synthesis'
         );
       }
     } catch (err) {
-      stopTimers();
+      if (controller.signal.aborted) return;
+      stopActiveWork();
       setPhase('error');
       setApiError({
         message: err instanceof Error ? err.message : 'Unable to reach the research server.',
+        hint: 'If self-hosting offline or without an API key, switch to Offline Archive Synthesis.',
       });
     }
   };
@@ -377,39 +493,48 @@ export function ResearchGeneratorModal({
       return;
     }
 
+    stopActiveWork();
     setValidationError(null);
     setApiError(null);
     setPhase('running');
     startClock();
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       const res = await fetch('/api/research/deep/continue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           previousInteractionId: activeInteractionId,
           feedback: planFeedback.trim(),
           approve,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) {
-        stopTimers();
+        stopActiveWork();
         setPhase('error');
         setApiError({
-          message: data.error || 'Could not continue collaborative research plan.',
-          hint: data.hint,
+          message:
+            typeof data.error === 'string'
+              ? data.error
+              : 'Could not continue collaborative research plan.',
+          hint: typeof data.hint === 'string' ? data.hint : undefined,
         });
         return;
       }
 
-      // Critical: update activeInteractionId to the new child interaction returned by the server
-      setActiveInteractionId(data.interactionId);
+      const nextId = String(data.interactionId ?? '');
+      setActiveInteractionId(nextId);
       setIsPlanningTurn(!approve);
       setPlanFeedback('');
-      void pollInteraction(data.interactionId, !approve);
+      void pollInteraction(nextId, !approve);
     } catch (err) {
-      stopTimers();
+      if (controller.signal.aborted) return;
+      stopActiveWork();
       setPhase('error');
       setApiError({
         message: err instanceof Error ? err.message : 'Network error continuing research plan.',
@@ -435,7 +560,7 @@ export function ResearchGeneratorModal({
   };
 
   const handleClose = () => {
-    stopTimers();
+    stopActiveWork();
     setPhase('idle');
     setApiError(null);
     setValidationError(null);
@@ -447,9 +572,15 @@ export function ResearchGeneratorModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="generator-modal-title"
+      onClick={() => {
+        if (phase !== 'running') handleClose();
+      }}
       className="fixed inset-0 z-50 bg-stone-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="bg-white border border-stone-200 rounded-lg w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl my-auto">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white border border-stone-200 rounded-lg w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl my-auto"
+      >
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4 bg-[#F9F8F6]">
           <div>
@@ -475,30 +606,39 @@ export function ResearchGeneratorModal({
 
         {/* Modal Body */}
         <div className="px-6 py-5 overflow-y-auto space-y-4">
+          {!isOnline && (
+            <div className="flex items-center gap-2 p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>
+                You are offline. <strong>Offline Archive Synthesis</strong> is ready to compile a
+                cited dossier immediately from the local Uncharted Fields dataset.
+              </span>
+            </div>
+          )}
+
           {/* Phase 1: Input Form */}
           {(phase === 'idle' || phase === 'error') && (
             <form id="research-generator-form" onSubmit={handleStartResearch} className="space-y-4">
               {/* Research Mode Selector */}
               <fieldset className="space-y-2">
                 <legend className="text-xs font-mono text-stone-500">RESEARCH ENGINE</legend>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setMode('deep-research')}
                     aria-pressed={mode === 'deep-research'}
-                    className={`text-left p-4 rounded-md border transition-colors ${
+                    className={`text-left p-3.5 rounded-md border transition-colors ${
                       mode === 'deep-research'
                         ? 'border-[#1E3A8A] bg-blue-50/40'
                         : 'border-stone-200 bg-white hover:border-stone-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2 text-sm font-semibold text-[#141413]">
-                      <Compass className="w-4 h-4 text-[#1E3A8A]" aria-hidden="true" />
-                      <span>Autonomous Deep Research</span>
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#141413]">
+                      <Compass className="w-4 h-4 text-[#1E3A8A] shrink-0" aria-hidden="true" />
+                      <span>Deep Research</span>
                     </div>
-                    <p className="mt-1 text-xs text-stone-600 leading-relaxed">
-                      Multi-step web investigation with collaborative planning, live reasoning trace,
-                      and exhaustive citations. Requires a billing-enabled API key.
+                    <p className="mt-1 text-[11.5px] text-stone-600 leading-relaxed">
+                      Multi-step web investigation with planning &amp; live trace. Requires billing key.
                     </p>
                   </button>
 
@@ -506,36 +646,54 @@ export function ResearchGeneratorModal({
                     type="button"
                     onClick={() => setMode('grounded-synthesis')}
                     aria-pressed={mode === 'grounded-synthesis'}
-                    className={`text-left p-4 rounded-md border transition-colors ${
+                    className={`text-left p-3.5 rounded-md border transition-colors ${
                       mode === 'grounded-synthesis'
                         ? 'border-[#1E3A8A] bg-blue-50/40'
                         : 'border-stone-200 bg-white hover:border-stone-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2 text-sm font-semibold text-[#141413]">
-                      <Globe className="w-4 h-4 text-[#1E3A8A]" aria-hidden="true" />
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#141413]">
+                      <Globe className="w-4 h-4 text-[#1E3A8A] shrink-0" aria-hidden="true" />
                       <span>Grounded Synthesis</span>
                     </div>
-                    <p className="mt-1 text-xs text-stone-600 leading-relaxed">
-                      Rapid Google Search-grounded catalog synthesis anchored to the Uncharted
-                      Fields Rev 1.1 dataset. Runs on standard keys.
+                    <p className="mt-1 text-[11.5px] text-stone-600 leading-relaxed">
+                      Live Google Search synthesis anchored to Rev 1.1. Works on standard keys.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMode('offline-archive')}
+                    aria-pressed={mode === 'offline-archive'}
+                    className={`text-left p-3.5 rounded-md border transition-colors ${
+                      mode === 'offline-archive'
+                        ? 'border-[#1E3A8A] bg-blue-50/40'
+                        : 'border-stone-200 bg-white hover:border-stone-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#141413]">
+                      <Database className="w-4 h-4 text-[#1E3A8A] shrink-0" aria-hidden="true" />
+                      <span>Offline Archive</span>
+                    </div>
+                    <p className="mt-1 text-[11.5px] text-stone-600 leading-relaxed">
+                      100% local synthesis across all 92 citations &amp; tables. Works offline, no key.
                     </p>
                   </button>
                 </div>
               </fieldset>
 
               {/* Quick Phase 3 Presets */}
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <p className="text-xs font-mono text-stone-500">
                   PHASE 3 AUDIT PRESETS (FROM ATTACHED FILES)
                 </p>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {RESEARCH_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => applyPreset(preset.id)}
-                      className="px-3 py-1.5 text-xs font-medium text-stone-700 bg-[#F1EFEA] hover:bg-stone-200 rounded-md transition-colors text-left"
+                      className="px-2.5 py-1.5 text-xs font-medium text-stone-700 bg-[#F1EFEA] hover:bg-stone-200 rounded-md transition-colors text-left"
                     >
                       {preset.label}
                     </button>
@@ -544,11 +702,11 @@ export function ResearchGeneratorModal({
               </div>
 
               {/* Brief & Title */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label
                     htmlFor="report-title-input"
-                    className="block text-xs font-medium text-stone-700 mb-1.5"
+                    className="block text-xs font-medium text-stone-700 mb-1"
                   >
                     Dossier Title (optional)
                   </label>
@@ -564,7 +722,7 @@ export function ResearchGeneratorModal({
                 <div>
                   <label
                     htmlFor="report-area-select"
-                    className="block text-xs font-medium text-stone-700 mb-1.5"
+                    className="block text-xs font-medium text-stone-700 mb-1"
                   >
                     Catalog Domain
                   </label>
@@ -586,7 +744,7 @@ export function ResearchGeneratorModal({
               <div>
                 <label
                   htmlFor="research-prompt-textarea"
-                  className="block text-xs font-medium text-stone-700 mb-1.5"
+                  className="block text-xs font-medium text-stone-700 mb-1"
                 >
                   Research Brief &amp; Verification Questions
                 </label>
@@ -599,7 +757,7 @@ export function ResearchGeneratorModal({
                     if (validationError) setValidationError(null);
                   }}
                   placeholder="Specify the claims, benchmarks, papers, or conflicts to analyze with primary citations..."
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-stone-200 rounded-md focus:outline-none focus:border-[#1E3A8A] leading-relaxed"
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-stone-200 rounded-md focus:outline-none focus:border-[#1E3A8A] leading-relaxed"
                 />
                 {validationError && (
                   <p role="alert" className="mt-1.5 text-xs text-red-700 flex items-center gap-1.5">
@@ -610,7 +768,7 @@ export function ResearchGeneratorModal({
               </div>
 
               {/* Linked Anchors */}
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <p className="text-xs font-medium text-stone-700">
                   Link Uncharted Fields Anchors (provides archive context)
                 </p>
@@ -623,7 +781,7 @@ export function ResearchGeneratorModal({
                         type="button"
                         onClick={() => toggleAnchor(anchor)}
                         aria-pressed={active}
-                        className={`px-2.5 py-1 font-mono text-xs rounded transition-colors ${
+                        className={`px-2 py-1 font-mono text-xs rounded transition-colors ${
                           active
                             ? 'bg-[#141413] text-white'
                             : 'bg-[#F1EFEA] text-stone-700 hover:bg-stone-200'
@@ -637,7 +795,7 @@ export function ResearchGeneratorModal({
               </div>
 
               {mode === 'deep-research' && (
-                <label className="flex items-start gap-2.5 p-3.5 bg-[#F9F8F6] border border-stone-200 rounded-md cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 bg-[#F9F8F6] border border-stone-200 rounded-md cursor-pointer">
                   <input
                     type="checkbox"
                     checked={collaborativePlanning}
@@ -662,8 +820,8 @@ export function ResearchGeneratorModal({
                     <span>{apiError.message}</span>
                   </div>
                   {apiError.hint && <p className="text-xs text-red-800 pl-6">{apiError.hint}</p>}
-                  {mode === 'deep-research' && (
-                    <div className="pl-6 pt-1">
+                  <div className="pl-6 pt-1 flex flex-wrap items-center gap-4">
+                    {mode === 'deep-research' && isOnline && (
                       <button
                         type="button"
                         onClick={() => {
@@ -672,10 +830,22 @@ export function ResearchGeneratorModal({
                         }}
                         className="text-xs font-semibold text-[#1E3A8A] hover:underline"
                       >
-                        Switch to Grounded Synthesis Mode →
+                        Switch to Grounded Synthesis →
                       </button>
-                    </div>
-                  )}
+                    )}
+                    {mode !== 'offline-archive' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('offline-archive');
+                          setApiError(null);
+                        }}
+                        className="text-xs font-semibold text-[#1E3A8A] hover:underline"
+                      >
+                        Compile via Offline Archive Synthesis →
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </form>
@@ -790,9 +960,15 @@ export function ResearchGeneratorModal({
                 form="research-generator-form"
                 className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-[#1E3A8A] hover:bg-[#172D6B] rounded-md transition-colors whitespace-nowrap"
               >
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                {mode === 'offline-archive' ? (
+                  <Database className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                )}
                 <span>
-                  {mode === 'deep-research'
+                  {mode === 'offline-archive'
+                    ? 'Compile Offline Dossier'
+                    : mode === 'deep-research'
                     ? collaborativePlanning
                       ? 'Draft Research Plan'
                       : 'Run Deep Research'

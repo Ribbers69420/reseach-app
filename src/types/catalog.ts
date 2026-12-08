@@ -82,7 +82,7 @@ export interface ResearchReport {
   customCitations?: CitationRecord[];
   caveats: string[];
   isGenerated?: boolean;
-  generationMode?: 'deep-research' | 'grounded-synthesis';
+  generationMode?: 'deep-research' | 'grounded-synthesis' | 'offline-archive';
   interactionId?: string;
   proofOfWorkSteps?: ResearchTraceStep[];
 }

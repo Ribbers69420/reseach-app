@@ -9,7 +9,7 @@ import {
   FileText,
   Sparkles,
 } from 'lucide-react';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CITATION_MAP } from '../data/citations';
@@ -120,6 +120,12 @@ export function ReportReader({ report, onBack }: ReportReaderProps) {
   );
   const [copiedState, setCopiedState] = useState<'idle' | 'copied'>('idle');
   const [showProofOfWork, setShowProofOfWork] = useState(false);
+
+  useEffect(() => {
+    setSelectedCitationId(orderedCitations[0]?.id ?? null);
+    setShowProofOfWork(false);
+    setCopiedState('idle');
+  }, [report.id, orderedCitations]);
 
   const activeCitation =
     selectedCitationId !== null ? reportCitations.get(selectedCitationId) ?? null : null;
@@ -309,7 +315,13 @@ export function ReportReader({ report, onBack }: ReportReaderProps) {
           {showProofOfWork && report.proofOfWorkSteps && report.proofOfWorkSteps.length > 0 && (
             <div className="mb-8 p-5 bg-[#F9F8F6] border border-stone-200 rounded-md">
               <h2 className="font-sans text-xs font-semibold uppercase tracking-wider text-stone-600 mb-3">
-                Autonomous Research Trace ({report.generationMode === 'deep-research' ? 'Deep Research Agent' : 'Grounded Synthesis'})
+                Research Trace (
+                {report.generationMode === 'deep-research'
+                  ? 'Deep Research Agent'
+                  : report.generationMode === 'offline-archive'
+                  ? 'Offline Local Archive Synthesis'
+                  : 'Grounded Synthesis'}
+                )
               </h2>
               <ol className="space-y-2.5 text-xs text-stone-700">
                 {report.proofOfWorkSteps.map((step, i) => (

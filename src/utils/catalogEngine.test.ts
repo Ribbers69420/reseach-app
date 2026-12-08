@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCatalogBackupPayload,
   buildReportMarkdownExport,
+  computeNextReportIndex,
   extractCitationsFromMarkdown,
   extractFullInteractionOutput,
   filterModels,
   filterReports,
   filterVerdictDeltas,
+  parseCatalogBackupPayload,
   parseMarkdownIntoSections,
+  sanitizeStoredReports,
 } from './catalogEngine';
+import { synthesizeOfflineArchiveReport } from './offlineSynthesis';
 import type {
   CitationRecord,
   ModelRegistryEntry,
@@ -226,3 +231,79 @@ test('buildReportMarkdownExport outputs cited markdown with bibliography', () =>
   assert.ok(exported.includes('## Sources & Provenance'));
   assert.ok(exported.includes('https://metr.org/blog/2026-11-20-q4-2026-capability-update/'));
 });
+
+test('computeNextReportIndex prevents duplicate IDs after deletions', () => {
+  const reports = [{ id: 'UF-R01' }, { id: 'UF-R07' }, { id: 'UF-R09' }];
+  assert.equal(computeNextReportIndex(reports), 10);
+  assert.equal(computeNextReportIndex([]), 1);
+});
+
+test('sanitizeStoredReports drops malformed entries and deduplicates IDs safely', () => {
+  const dirty: unknown[] = [
+    null,
+    42,
+    { id: 'BAD-NO-SECTIONS', title: 'Missing sections', sections: [] },
+    { id: 'UF-R08', title: 'Valid Offline Report', sections: [{ heading: 'Findings', bodyMarkdown: 'Body [16]' }] },
+    { id: 'UF-R08', title: 'Duplicate ID Should Drop', sections: [{ heading: 'Dup', bodyMarkdown: 'Dup' }] },
+  ];
+
+  const clean = sanitizeStoredReports(dirty);
+  assert.equal(clean.length, 1);
+  assert.equal(clean[0].id, 'UF-R08');
+  assert.equal(clean[0].sections[0].heading, 'Findings');
+  assert.equal(clean[0].isGenerated, true);
+  assert.deepEqual(sanitizeStoredReports('not-an-array'), []);
+});
+
+test('buildCatalogBackupPayload and parseCatalogBackupPayload round-trip cleanly and reject invalid JSON', () => {
+  const payload = buildCatalogBackupPayload([sampleReports[0]]);
+  const restored = parseCatalogBackupPayload(payload);
+  assert.equal(restored.error, undefined);
+  assert.equal(restored.reports.length, 1);
+  assert.equal(restored.reports[0].id, 'UF-R01');
+
+  // Also supports importing a single exported dossier object directly
+  const singleImport = parseCatalogBackupPayload(JSON.stringify(sampleReports[1]));
+  assert.equal(singleImport.error, undefined);
+  assert.equal(singleImport.reports.length, 1);
+  assert.equal(singleImport.reports[0].id, 'UF-R04');
+
+  // Rejects invalid JSON gracefully
+  const bad = parseCatalogBackupPayload('{not valid json');
+  assert.ok(bad.error);
+  assert.equal(bad.reports.length, 0);
+});
+
+test('synthesizeOfflineArchiveReport builds a cited dossier completely offline', () => {
+  const report = synthesizeOfflineArchiveReport({
+    prompt: 'Audit METR TH1.1 saturation and ARC-AGI-3 Provider Adapter scoring conflicts',
+    titleOverride: 'Offline Audit: METR & ARC-AGI-3',
+    area: 'Safety & Capability',
+    anchors: ['UFEC:A5', 'UFEC:A7'],
+    reportId: 'UF-R08',
+  });
+
+  assert.equal(report.id, 'UF-R08');
+  assert.equal(report.generationMode, 'offline-archive');
+  assert.equal(report.isGenerated, true);
+  assert.ok(report.sections.length >= 2);
+  assert.ok(report.citationIds.length >= 4);
+  assert.ok(report.proofOfWorkSteps && report.proofOfWorkSteps.length === 3);
+  assert.ok(
+    report.sections.some((s) => s.bodyMarkdown.includes('METR') || s.bodyMarkdown.includes('ARC-AGI-3'))
+  );
+});
+
+test('synthesizeOfflineArchiveReport gracefully handles obscure queries with domain fallback citations', () => {
+  const report = synthesizeOfflineArchiveReport({
+    prompt: 'Synthesize zzzxyzzy nonexistent benchmark claims for offline fallback check',
+    area: 'Consciousness & Formal Tools',
+    anchors: [],
+    reportId: 'UF-R09',
+  });
+
+  assert.equal(report.id, 'UF-R09');
+  assert.ok(report.citationIds.length > 0);
+  assert.ok(report.sections.length > 0);
+});
+
